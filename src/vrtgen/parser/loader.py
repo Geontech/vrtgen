@@ -222,6 +222,57 @@ def difi1p2_buffer_size_constructor(loader, node) -> cif1.BufferSize:
         buffer_size.validate_and_parse_mapping(**loader.construct_mapping(node, deep=True))
     return buffer_size
 
+def error_code_payload_constructor(loader, node) -> command.ErrorCodePayload:
+    """
+    Construct a DIFI 1.3 Error Code Payload (2-word fixed payload).
+    """
+    error_code_payload = command.ErrorCodePayload(enabled=True, required=True)
+    if not isinstance(node, yaml.ScalarNode):
+        # Optional mapping may preset individual error/warning flags
+        error_code_payload.validate_and_parse_mapping(**loader.construct_mapping(node, deep=True))
+    return error_code_payload
+
+def counted_list_constructor(loader, node) -> command.CountedList:
+    """
+    Construct a DIFI 1.3 variable-length CountedList (count word + bounded entry array).
+    """
+    counted_list = command.CountedList(enabled=True, required=True)
+    if not isinstance(node, yaml.ScalarNode):
+        counted_list.parse_mapping(**loader.construct_mapping(node, deep=True))
+    return counted_list
+
+def sink_capabilities_constructor(loader, node) -> command.SinkCapabilities:
+    """
+    Construct a DIFI 1.3 Sink Capabilities Response payload (long form, discrete values).
+    """
+    sink_capabilities = command.SinkCapabilities(enabled=True, required=True)
+    if not isinstance(node, yaml.ScalarNode):
+        sink_capabilities.validate_and_parse_mapping(**loader.construct_mapping(node, deep=True))
+    return sink_capabilities
+
+def sink_capabilities_query_constructor(loader, node) -> command.SinkCapabilitiesQuery:
+    """
+    Construct a DIFI 1.3 Sink Capabilities Query payload (long form CIF0/CIF1, short form adds the
+    Sink Time Calibration words).
+    """
+    sink_capabilities_query = command.SinkCapabilitiesQuery(enabled=True, required=True)
+    if not isinstance(node, yaml.ScalarNode):
+        sink_capabilities_query.validate_and_parse_mapping(
+            **loader.construct_mapping(node, deep=True))
+    return sink_capabilities_query
+
+def sink_status_report_constructor(loader, node) -> command.SinkStatusReport:
+    """
+    Construct a DIFI 1.3 Status Report Control payload (CIF0/CIF1 indicator words + Error Code
+    Payload; Table 4-29 base 15-word form).
+    """
+    sink_status_report = command.SinkStatusReport(enabled=True, required=True)
+    if not isinstance(node, yaml.ScalarNode):
+        for key in loader.construct_mapping(node, deep=True):
+            if key not in [f.name for f in sink_status_report.fields]:
+                raise ValueError('invalid sink_status_report field provided: ' + key)
+    return sink_status_report
+
 def trailer_constructor(loader, node) -> data.Trailer:
     trailer = data.Trailer(enabled=True, required=True)
     if not isinstance(node, yaml.ScalarNode):
@@ -267,6 +318,13 @@ def get_loader():
     loader.add_constructor('!DiscreteIO32', discrete_io_32_constructor)
     loader.add_constructor('!DiscreteIO64', discrete_io_64_constructor)
     loader.add_constructor('!DIFI1p2BufferSize', difi1p2_buffer_size_constructor)
+    # DIFI 1.3 Error Code Payload constructor
+    loader.add_constructor('!ErrorCodePayload', error_code_payload_constructor)
+    # DIFI 1.3 Link Establishment capability constructors
+    loader.add_constructor('!CountedList', counted_list_constructor)
+    loader.add_constructor('!SinkCapabilities', sink_capabilities_constructor)
+    loader.add_constructor('!SinkCapabilitiesQuery', sink_capabilities_query_constructor)
+    loader.add_constructor('!SinkStatusReport', sink_status_report_constructor)
     # CIF2 constructors
     loader.add_constructor('!CIF2', cif2_constructor)
     # CIF7 constructors

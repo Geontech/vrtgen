@@ -35,6 +35,13 @@ m_{{ packet.header.name }}.{{ field.name }}({{ type_helper.literal_value(field) 
 m_{{ packet.header.name }}.pack_into(m_data.data());
 {%   endif %}
 {% endfor %}
+{% if packet.is_sink_cap_response %}
+// DIFI 1.3: the 0x8 Sink Capabilities Response is an ACKNOWLEDGE packet (Table 4-26); the FPGA sink
+// emits it with the header Acknowledge bit set. Modeled as !ExtensionControl (defaults the bit to 0),
+// so force it here to stay wire-compatible.
+m_{{ packet.header.name }}.acknowledge_packet(true);
+m_{{ packet.header.name }}.pack_into(m_data.data());
+{% endif %}
 curr_pos += m_{{ packet.header.name }}.size();
 {% if packet.stream_id.enabled %}
 m_positions["{{ packet.stream_id.name }}"] = curr_pos;
@@ -101,9 +108,31 @@ curr_pos += m_{{ packet.cif0.name }}.size();
 {% endif %}
 {% if packet.cif1.enabled %}
 m_positions["{{ packet.cif1.name }}"] = curr_pos;
-{%   if not packet.cif1.all_optional_fields %}
+{%   if not packet.cif1.all_optional_fields or packet.is_sink_cap_query %}
+{%     if packet.is_sink_cap_query %}
+// DIFI 1.3 Table 4-24 word 12 = 0x7FB88002: the long-form Sink Capabilities Query requests the
+// FULL capability set. These are indicator bits only -- the Query carries no value words for them,
+// so they are set here rather than by a field setter. Accessor names are vrtgen's CIF0 field names,
+// which do not all match the DIFI labels (bit 26 is rf_ref_frequency_offset, bit 25 if_band_offset).
+m_{{ packet.cif0.name }}.reference_point_id(true);          // bit 30
+m_{{ packet.cif0.name }}.bandwidth(true);                   // bit 29
+m_{{ packet.cif0.name }}.if_ref_frequency(true);            // bit 28
+m_{{ packet.cif0.name }}.rf_ref_frequency(true);            // bit 27
+m_{{ packet.cif0.name }}.rf_ref_frequency_offset(true);     // bit 26
+m_{{ packet.cif0.name }}.if_band_offset(true);              // bit 25
+m_{{ packet.cif0.name }}.reference_level(true);             // bit 24
+m_{{ packet.cif0.name }}.gain(true);                        // bit 23
+m_{{ packet.cif0.name }}.sample_rate(true);                 // bit 21
+m_{{ packet.cif0.name }}.timestamp_adjustment(true);        // bit 20
+m_{{ packet.cif0.name }}.timestamp_calibration_time(true);  // bit 19
+m_{{ packet.cif0.name }}.signal_data_format(true);          // bit 15
+m_{{ packet.cif1.name }}.buffer_size(true);                 // CIF 1 bit 1
+{%     endif %}
 m_{{ packet.cif0.name }}.cif1_enable(true);
 m_{{ packet.cif0.name }}.pack_into(m_data.data() + m_positions.at("{{ packet.cif0.name }}"));
+{%     if packet.is_sink_cap_query %}
+m_{{ packet.cif1.name }}.pack_into(m_data.data() + m_positions.at("{{ packet.cif1.name }}"));
+{%     endif %}
 curr_pos += m_{{ packet.cif1.name }}.size();
 {%   endif %}
 {% endif %}
@@ -114,6 +143,29 @@ m_{{ packet.cif0.name }}.cif2_enable(true);
 m_{{ packet.cif0.name }}.pack_into(m_data.data() + m_positions.at("{{ packet.cif0.name }}"));
 curr_pos += m_{{ packet.cif2.name }}.size();
 {%   endif %}
+{% endif %}
+{% if packet.is_difi13_capability_response %}
+// DIFI 1.3 Table 4-26 capability table follows CIF 1. Seed each lo15_flag section as DISCRETE with
+// zero entries (bit 15 set) BEFORE walking -- leaving the word 0 would mean RANGE form, which
+// implies a fixed min/max/resolution group and a longer packet. Every list is empty at construction,
+// so each list's count/flag word is simply the Nth word after CIF 1; the walker then confirms it.
+// With all lists empty this is the 34-word response the FPGA sink emits.
+{%   for l in packet.difi13_capability_lists %}
+{%     if l.count_pos == 'lo15_flag' %}
+    {
+        uint32_t discrete_empty{ vrtgen::swap::to_be(static_cast<uint32_t>(0x8000)) };
+        memcpy(m_data.data() + curr_pos + {{ loop.index0 }} * sizeof(uint32_t), &discrete_empty, sizeof(discrete_empty));
+    }
+{%     endif %}
+{%   endfor %}
+    update_capability_layout();
+    curr_pos = m_capability_end;
+{% endif %}
+{% if packet.is_sink_status_report %}
+// DIFI 1.3 Table 4-29: the Status Code Payload follows CIF 1. Base form is the 64-bit Table 4-30
+// Error Code Payload; the flag-gated 17/21-word quantitative fields are not modelled yet.
+m_positions["error_code_payload"] = curr_pos;
+curr_pos += sizeof(uint64_t); // error_code_payload
 {% endif %}
 {% if packet.cif7.enabled %}
 m_positions["{{ packet.cif7.name }}"] = curr_pos;
@@ -314,7 +366,22 @@ m_positions["{{ packet.cif0.name }}"] = curr_pos;
 m_{{ packet.cif0.name }}.unpack_from(m_data.data() + m_positions.at("{{ packet.cif0.name }}"));
 curr_pos += m_{{ packet.cif0.name }}.size();
 {% endif %}
-{% if packet.cif1.enabled %}
+{% if packet.is_difi13_dual_form %}
+// DIFI 1.3 dual-form classes: CIF 0 bit 31 (change_indicator) says which layout arrived. Long form
+// has CIF 1 next; short form has the short-form payload words and no CIF 1. Deciding this from the
+// received packet is what lets short_form() and the short-field getters work on an unpacked packet.
+m_short_form = m_{{ packet.cif0.name }}.change_indicator();
+if (m_short_form) {
+{%   for f in packet.difi13_short_fields %}
+    m_positions["{{ f.name }}"] = curr_pos;
+    curr_pos += sizeof(uint{{ f.bits }}_t); // {{ f.name }}
+{%   endfor %}
+} else {
+    m_positions["{{ packet.cif1.name }}"] = curr_pos;
+    m_{{ packet.cif1.name }}.unpack_from(m_data.data() + m_positions.at("{{ packet.cif1.name }}"));
+    curr_pos += m_{{ packet.cif1.name }}.size();
+}
+{% elif packet.cif1.enabled %}
 m_positions["{{ packet.cif1.name }}"] = curr_pos;
 {%   if packet.cif1.all_optional_fields %}
 if (m_{{ packet.cif0.name}}.cif1_enable()) {
@@ -326,6 +393,17 @@ if (m_{{ packet.cif0.name}}.cif1_enable()) {
 m_{{ packet.cif1.name }}.unpack_from(m_data.data() + m_positions.at("{{ packet.cif1.name }}"));
 curr_pos += m_{{ packet.cif1.name }}.size();
 {%   endif %}
+{% endif %}
+{% if packet.is_difi13_capability_response %}
+// Discover the received capability table's layout from its own count/flag words.
+update_capability_layout();
+curr_pos = m_capability_end;
+{% endif %}
+{% if packet.is_sink_status_report %}
+// Status Code Payload position, mirroring the packing constructor so error_code_payload() works on
+// a packet built by unpacking received bytes and not only on one built field by field.
+m_positions["error_code_payload"] = curr_pos;
+curr_pos += sizeof(uint64_t); // error_code_payload
 {% endif %}
 {% if packet.cif2.enabled %}
 m_positions["{{ packet.cif2.name }}"] = curr_pos;

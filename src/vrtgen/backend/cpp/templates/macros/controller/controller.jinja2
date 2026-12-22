@@ -37,7 +37,7 @@ auto {{ packet.controller_id.name }}({{ type_helper.value_type(packet.controller
 }
 {% endmacro %}
 
-{%- macro handle_control(packet, type_helper, cmd_socket) %}
+{%- macro handle_control(packet, type_helper, cmd_socket, ack_names=[]) %}
 /**
  * @brief Send command packet {{ packet.name }}
  * @param packet Packet to be sent
@@ -48,9 +48,14 @@ auto send_{{ packet.name | to_snake }}({{ packet.name }}& packet)
 {% if packet.controller_id.enabled %}
     packet.controller_id(m_{{ packet.controller_id.name }});
 {% endif %}
+/*# The companion acknowledge classes (<name>AckVX / <name>AckS) are only generated from a separate
+   is_ack packet named "<name>Ack". Only emit the ack-return machinery when that companion exists;
+   otherwise (a control that requests an ack but has no paired acknowledge packet, e.g. a DIFI
+   link-establishment response) generate a plain send. #*/
+{% set has_ack_companion = (packet.name ~ 'Ack') in ack_names %}
 {% set req_list = [] %}
 {% set ack_list = [] %}
-{% if packet.cam.enabled %}
+{% if packet.cam.enabled and has_ack_companion %}
 {%   if packet.cam.req_v.enabled %}
 {%     do req_list.append('req_v') %}
 {%     do ack_list.append('ack_v') %}
@@ -148,8 +153,12 @@ void send_{{ packet.name | to_snake }}({{ packet.name }}& packet)
 
 {%   endif %}
 {% endfor %}
+{% set ack_names = [] %}
+{% for p in packets if p.is_ack %}
+{%   do ack_names.append(p.name) %}
+{% endfor %}
 {% for packet in packets if packet.is_control %}
-{{ handle_control(packet, type_helper, cmd_socket) | trim }}
+{{ handle_control(packet, type_helper, cmd_socket, ack_names) | trim }}
 
 {% endfor %}
 {% for packet in packets if (packet.is_data or packet.is_context) %}

@@ -75,6 +75,23 @@ std::optional<{{ type_helper.member_type(attrs_field) }}<{{ ns.member_type }}>> 
 {% endmacro %}
 
 {%- macro cif(packet, type_helper) %}
+{% if packet.is_difi13_capability_response %}
+    // DIFI 1.3 0x0008 long-form capability table (Table 4-26). The lists are variable length, so
+    // their offsets are discovered by walking the packet; counts/flags are cached alongside.
+    std::map<std::string, uint32_t> m_cap_count;
+    std::map<std::string, bool> m_cap_discrete;
+    std::size_t m_capability_end{};
+    // The long-form capability payload (everything after CIF 1), saved when switching to the short
+    // form. The short form has no room for it, so without this a long->short->long round trip would
+    // come back with an empty table -- or, before the restore existed at all, with no table and a
+    // truncated packet. Empty means "this packet has never held a long-form table", in which case a
+    // switch to long seeds the lists empty exactly as the constructor does.
+    std::vector<uint8_t> m_long_payload;
+{% endif %}
+{% if packet.is_difi13_dual_form %}
+    // DIFI 1.3 form select (CIF 0 bit 31): false = long form (CIF 1 present), true = short form.
+    bool m_short_form{ false };
+{% endif %}
 {% if packet.cif0.enabled %}
 {{ member(packet.cif0, type_helper) | trim }}
 {% endif %}

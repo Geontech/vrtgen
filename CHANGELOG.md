@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.16] - 2026-11-03
+### Changed
+- DIFI 1.3 payload YAML mappings (`!ErrorCodePayload`, `!SinkCapabilities`,
+  `!SinkCapabilitiesQuery`) now apply the values they validate instead of discarding them.
+  Validation is stricter as a result and some previously-accepted YAML is now rejected:
+  - a boolean flag must be a YAML boolean; `link_termination: 1` no longer loads
+  - an integer must fit its field's declared width
+  - unknown options inside a nested mapping are rejected rather than ignored
+- Setting a *scalar* field of `!SinkCapabilities` or `!SinkCapabilitiesQuery` is now an error. The
+  generated DIFI 1.3 capability payload is read-only (getters only), so these values could never
+  reach the output; they are refused rather than silently dropped. Nested capability-list mappings
+  (`max_entries`, `count_bits`, `count_pos`) are unaffected -- the VHDL backend sizes its clamp
+  logic from them.
+### Fixed
+- DIFI 1.3 0x8 Sink Capabilities Response: switching back to the long form no longer truncates the
+  packet to prologue + CIF 0 + CIF 1. The Table 4-26 capability payload is saved on the way down and
+  restored on the way up.
+- DIFI 1.3 dual-form packets: `short_form()` is now a no-op when the form is unchanged. A redundant
+  `short_form(false)` on a packet already in the long form previously discarded its capability
+  table.
+
 ## [0.7.15] - 2026-10-01
 ### Added
   - DIFI Extension Context support — Adds the YAML tag !DifiExtensionContext. Its header handling intentionally bypasses the normal context rule that automatically sets not_v49d0 when CIF1, CIF2, or CIF7 is enabled.

@@ -96,6 +96,329 @@
  * CIF function definitions
 #*/
 {%- macro cif(packet, packet_name, type_helper) %}
+{% if packet.is_difi13_capability_response %}
+auto {{ packet_name }}::update_capability_layout() -> void
+{
+    // Walk the DIFI 1.3 Table 4-26 capability table, recording each section's offset and count.
+    // The lists are variable length and each one's length depends on its own count/flag word, so the
+    // offsets can only be discovered by walking -- there is no fixed layout to precompute.
+    m_cap_count.clear();
+    m_cap_discrete.clear();
+    if (m_short_form) { return; }
+    auto pos = m_positions.at("cif_1") + m_cif_1.size();
+    auto rd32 = [this](std::size_t p) -> uint32_t {
+        uint32_t v{};
+        if (p + sizeof(v) > m_data.size()) { return 0; }
+        memcpy(&v, m_data.data() + p, sizeof(v));
+        return vrtgen::swap::from_be(v);
+    };
+    uint32_t hdr{};
+    uint32_t n{};
+{%   for l in packet.difi13_capability_lists %}
+    // {{ l.name }} ({{ l.count_pos }}{% if l.paired_name %}, paired with {{ l.paired_name }}{% endif %}{% if l.has_range %}, range form: {{ l.range_kind }}{% endif %})
+    m_positions["{{ l.name }}"] = pos;
+    hdr = rd32(pos);
+{%     if l.count_pos == 'hi16' %}
+    // Count in bits 31:16; entry 0 shares bits 15:0 of the same word, later entries pack two per word.
+    n = hdr >> 16;
+    m_cap_count["{{ l.name }}"] = n;
+    pos += sizeof(uint32_t) + (n / 2) * sizeof(uint32_t);
+{%     elif l.count_pos == 'lo16' %}
+    // Count in bits 15:0 of its own word; entries start in the next word, one per word.
+    n = hdr & 0xFFFF;
+    m_cap_count["{{ l.name }}"] = n;
+    pos += sizeof(uint32_t) + static_cast<std::size_t>(n) * {{ (l.entry_bits + 31) // 32 }} * sizeof(uint32_t);
+{%     else %}
+    // Count in bits 14:0, bit 15 = 1 discrete / 0 range.
+    n = hdr & 0x7FFF;
+    m_cap_count["{{ l.name }}"] = n;
+    m_cap_discrete["{{ l.name }}"] = ((hdr >> 15) & 1) != 0;
+    if (m_cap_discrete["{{ l.name }}"]) {
+        pos += sizeof(uint32_t)
+             + static_cast<std::size_t>(n) * {{ (l.entry_bits + 31) // 32 }} * sizeof(uint32_t)
+{%       if l.paired_name %}
+             + static_cast<std::size_t>(n) * {{ (l.paired_entry_bits + 31) // 32 }} * sizeof(uint32_t)
+{%       endif %}
+             ;
+{%       if l.range_kind == 'counted' %}
+    } else {
+        // Range form: N min/max/resolution triples.
+        pos += sizeof(uint32_t) + static_cast<std::size_t>(n) * {{ l.range_entry_words }} * sizeof(uint32_t)
+             + {{ l.range_extra_words }} * sizeof(uint32_t);
+{%       elif l.range_kind == 'fixed' %}
+    } else {
+        // Range form: one fixed min/max/resolution group; the count field is not an entry count.
+        pos += sizeof(uint32_t) + {{ l.range_entry_words }} * sizeof(uint32_t)
+             + {{ l.range_extra_words }} * sizeof(uint32_t);
+{%       else %}
+    } else {
+        pos += sizeof(uint32_t);
+{%       endif %}
+    }
+{%     endif %}
+{%   endfor %}
+    // Trailing fixed link parameters (Table 4-26).
+{%   for f in packet.difi13_capability_scalars %}
+    m_positions["{{ f.name }}"] = pos;
+    pos += {{ (f.bits + 31) // 32 }} * sizeof(uint32_t); // {{ f.name }}
+{%   endfor %}
+    m_capability_end = pos;
+}
+
+{%   for l in packet.difi13_capability_lists %}
+auto {{ packet_name }}::{{ l.name }}() const -> std::vector<uint{{ l.entry_bits }}_t>
+{
+    std::vector<uint{{ l.entry_bits }}_t> out;
+    if (m_short_form) { return out; }
+    auto it = m_cap_count.find("{{ l.name }}");
+    if (it == m_cap_count.end()) { return out; }
+{%     if l.has_range %}
+    auto d = m_cap_discrete.find("{{ l.name }}");
+    if (d == m_cap_discrete.end() || !d->second) { return out; } // range form carries no entry list
+{%     endif %}
+    const auto base = m_positions.at("{{ l.name }}");
+    for (uint32_t i = 0; i < it->second; ++i) {
+        uint{{ l.entry_bits }}_t v{};
+{%     if l.count_pos == 'hi16' %}
+        // entry 0 lives in the low half of the count word; the rest pack two per word, high first.
+        std::size_t off{};
+        bool high{};
+        if (i == 0) { off = base; high = false; }
+        else { off = base + sizeof(uint32_t) + ((i - 1) / 2) * sizeof(uint32_t); high = (((i - 1) % 2) == 0); }
+        uint32_t word{};
+        if (off + sizeof(word) > m_data.size()) { break; }
+        memcpy(&word, m_data.data() + off, sizeof(word));
+        word = vrtgen::swap::from_be(word);
+        v = static_cast<uint{{ l.entry_bits }}_t>(high ? (word >> 16) : (word & 0xFFFF));
+{%     else %}
+        const auto off = base + sizeof(uint32_t) + static_cast<std::size_t>(i) * sizeof(v);
+        if (off + sizeof(v) > m_data.size()) { break; }
+        memcpy(&v, m_data.data() + off, sizeof(v));
+        v = vrtgen::swap::from_be(v);
+{%     endif %}
+        out.push_back(v);
+    }
+    return out;
+}
+
+{%     if l.paired_name %}
+auto {{ packet_name }}::{{ l.paired_name }}() const -> std::vector<uint{{ l.paired_entry_bits }}_t>
+{
+    // The paired array follows the primary entries and shares its count.
+    std::vector<uint{{ l.paired_entry_bits }}_t> out;
+    if (m_short_form) { return out; }
+    auto it = m_cap_count.find("{{ l.name }}");
+    auto d = m_cap_discrete.find("{{ l.name }}");
+    if (it == m_cap_count.end() || d == m_cap_discrete.end() || !d->second) { return out; }
+    const auto base = m_positions.at("{{ l.name }}") + sizeof(uint32_t)
+                    + static_cast<std::size_t>(it->second) * sizeof(uint{{ l.entry_bits }}_t);
+    for (uint32_t i = 0; i < it->second; ++i) {
+        uint{{ l.paired_entry_bits }}_t v{};
+        const auto off = base + static_cast<std::size_t>(i) * sizeof(v);
+        if (off + sizeof(v) > m_data.size()) { break; }
+        memcpy(&v, m_data.data() + off, sizeof(v));
+        out.push_back(vrtgen::swap::from_be(v));
+    }
+    return out;
+}
+
+{%     endif %}
+{%     if l.has_range %}
+auto {{ packet_name }}::{{ l.name }}_is_discrete() const -> bool
+{
+    auto d = m_cap_discrete.find("{{ l.name }}");
+    return d != m_cap_discrete.end() && d->second;
+}
+
+{%     endif %}
+{%   endfor %}
+{%   for f in packet.difi13_capability_scalars %}
+{%     if f.bits == 96 %}
+auto {{ packet_name }}::{{ f.name }}() const -> std::array<uint32_t, 3>
+{
+    std::array<uint32_t, 3> out{};
+    if (m_short_form) { return out; }
+    auto it = m_positions.find("{{ f.name }}");
+    if (it == m_positions.end()) { return out; }
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        uint32_t v{};
+        const auto off = it->second + i * sizeof(v);
+        if (off + sizeof(v) > m_data.size()) { break; }
+        memcpy(&v, m_data.data() + off, sizeof(v));
+        out[i] = vrtgen::swap::from_be(v);
+    }
+    return out;
+}
+
+{%     else %}
+auto {{ packet_name }}::{{ f.name }}() const -> uint{{ f.bits }}_t
+{
+    uint{{ f.bits }}_t v{};
+    if (m_short_form) { return v; }
+    auto it = m_positions.find("{{ f.name }}");
+    if (it == m_positions.end() || it->second + sizeof(v) > m_data.size()) { return v; }
+    memcpy(&v, m_data.data() + it->second, sizeof(v));
+    return vrtgen::swap::from_be(v);
+}
+
+{%     endif %}
+{%   endfor %}
+{% endif %}
+{% if packet.is_difi13_dual_form %}
+auto {{ packet_name }}::short_form() const -> bool
+{
+    return m_short_form;
+}
+
+auto {{ packet_name }}::short_form(const bool value) -> void
+{
+    // A no-op switch must not re-lay out, which makes this setter idempotent.
+{%   if packet.is_difi13_capability_response %}
+    // Without the guard a long->long call would rebuild the capability table from the saved payload
+    // -- or, when nothing was ever saved, seed it empty -- silently discarding a table that was
+    // parsed off the wire.
+{%   endif %}
+    if (value == m_short_form) { return; }
+    m_short_form = value;
+    // Everything up to and including CIF 0 is identical in both forms, so re-lay out from there.
+    auto curr_pos = m_positions.at("cif_0") + m_cif_0.size();
+    if (value) {
+{%   if packet.is_difi13_capability_response %}
+        // Save the Table 4-26 table before the shrink discards it. This must run BEFORE the cif_1
+        // erase below, because that is what locates the payload. The early return above guarantees
+        // we are arriving from the long form, so these really are long-form bytes.
+        const auto payload_pos = m_positions.at("cif_1") + m_cif_1.size();
+        if (payload_pos <= m_data.size()) {
+            m_long_payload.assign(m_data.begin() + static_cast<std::ptrdiff_t>(payload_pos),
+                                  m_data.end());
+        }
+{%   endif %}
+        // Table 4-19: the short form sets ONLY bit 31 of CIF 0 and carries no CIF 1. Bit 31 is
+        // named change_indicator by the VITA 49.2 CIF0 type; DIFI reuses it as the form select.
+        m_cif_0 = vrtgen::packing::CIF0{};
+        m_cif_0.change_indicator(true);
+        m_positions.erase("cif_1");
+{%   for f in packet.difi13_short_fields %}
+        m_positions["{{ f.name }}"] = curr_pos;
+        curr_pos += sizeof(uint{{ f.bits }}_t); // {{ f.name }}
+{%   endfor %}
+{%   if packet.is_difi13_capability_response %}
+{%     for l in packet.difi13_capability_lists %}
+        m_positions.erase("{{ l.name }}");
+{%     endfor %}
+{%     for f in packet.difi13_capability_scalars %}
+        m_positions.erase("{{ f.name }}");
+{%     endfor %}
+        // Drops the stale counts/flags. m_short_form is already set, so this is a clear-and-return;
+        // leaving them would let a later long-form read see counts from the previous table.
+        update_capability_layout();
+{%   endif %}
+    } else {
+        // Restore the long-form CIF bits the constructor set; going short cleared CIF 0 wholesale,
+        // so without this a short->long switch would leave the form-select bit set and the request
+        // bits missing.
+        m_cif_0 = vrtgen::packing::CIF0{};
+{%   if packet.is_sink_cap_query %}
+        // DIFI 1.3 Table 4-24 word 12: the long-form Query requests the full capability set. Bit
+        // numbers are from the table; the accessor names are vrtgen's CIF0 field names, which do not
+        // all match the DIFI labels (bit 26 is rf_ref_frequency_offset, bit 25 if_band_offset, ...).
+        m_cif_0.reference_point_id(true);          // bit 30
+        m_cif_0.bandwidth(true);                   // bit 29
+        m_cif_0.if_ref_frequency(true);            // bit 28
+        m_cif_0.rf_ref_frequency(true);            // bit 27
+        m_cif_0.rf_ref_frequency_offset(true);     // bit 26
+        m_cif_0.if_band_offset(true);              // bit 25
+        m_cif_0.reference_level(true);             // bit 24
+        m_cif_0.gain(true);                        // bit 23
+        m_cif_0.sample_rate(true);                 // bit 21
+        m_cif_0.timestamp_adjustment(true);        // bit 20
+        m_cif_0.timestamp_calibration_time(true);  // bit 19
+        m_cif_0.signal_data_format(true);          // bit 15
+        m_cif_1.buffer_size(true);                 // CIF 1 bit 1
+{%   endif %}
+        m_cif_0.cif1_enable(true);
+{%   for f in packet.difi13_short_fields %}
+        m_positions.erase("{{ f.name }}");
+{%   endfor %}
+        m_positions["cif_1"] = curr_pos;
+        curr_pos += m_cif_1.size();
+{%   if packet.is_difi13_capability_response %}
+        // Rebuild the Table 4-26 table. Without this curr_pos stops just past CIF 1 and the resize
+        // below truncates the packet to prologue+CIF0+CIF1, dropping the whole capability payload.
+        if (!m_long_payload.empty()) {
+            m_data.resize(curr_pos + m_long_payload.size());
+            memcpy(m_data.data() + curr_pos, m_long_payload.data(), m_long_payload.size());
+        } else {
+            // Never held a long-form table (constructed short, or parsed from a received short-form
+            // packet). Seed every list empty, as the constructor does. min_bytes() is exactly the
+            // empty long form: prologue + CIF0 + CIF1 + one word per list + the trailing scalars.
+            m_data.resize(min_bytes());
+            if (m_data.size() > curr_pos) {
+                // resize() preserves what was there, and the short-form fields overlap this region,
+                // so clear it rather than inherit their bytes as capability words.
+                memset(m_data.data() + curr_pos, 0, m_data.size() - curr_pos);
+            }
+{%     for l in packet.difi13_capability_lists %}
+{%       if l.count_pos == 'lo15_flag' %}
+            {
+                // bit 15 = DISCRETE with zero entries; a zero word would mean RANGE form, which
+                // implies a min/max/resolution group and a longer packet.
+                uint32_t discrete_empty{ vrtgen::swap::to_be(static_cast<uint32_t>(0x8000)) };
+                memcpy(m_data.data() + curr_pos + {{ loop.index0 }} * sizeof(uint32_t), &discrete_empty, sizeof(discrete_empty));
+            }
+{%       endif %}
+{%     endfor %}
+        }
+        // Re-derive every list offset, count and discrete/range flag from the bytes just restored,
+        // which is why the payload alone is enough to cache -- m_positions needs no saving.
+        update_capability_layout();
+        curr_pos = m_capability_end;
+{%   endif %}
+    }
+    // Grow or shrink to the selected form. The prologue precedes cif_0 so it is preserved; words
+    // added by a grow start zeroed.
+    m_data.resize(curr_pos);
+    m_cif_0.pack_into(m_data.data() + m_positions.at("cif_0"));
+    if (!value) {
+        m_cif_1.pack_into(m_data.data() + m_positions.at("cif_1"));
+    }
+    update_packet_size();
+}
+
+{%   for f in packet.difi13_short_fields %}
+auto {{ packet_name }}::{{ f.name }}() const -> uint{{ f.bits }}_t
+{
+    uint{{ f.bits }}_t retval{};
+    if (!m_short_form) { return retval; }
+    memcpy(&retval, m_data.data() + m_positions.at("{{ f.name }}"), sizeof(retval));
+    return vrtgen::swap::from_be(retval);
+}
+
+auto {{ packet_name }}::{{ f.name }}(const uint{{ f.bits }}_t value) -> void
+{
+    // Setting a short-form word implies the short form; switch if the caller has not already.
+    if (!m_short_form) { short_form(true); }
+    auto swapped{ vrtgen::swap::to_be(value) };
+    memcpy(m_data.data() + m_positions.at("{{ f.name }}"), &swapped, sizeof(swapped));
+}
+
+{%   endfor %}
+{% endif %}
+{% if packet.is_sink_status_report %}
+auto {{ packet_name }}::error_code_payload() const -> uint64_t
+{
+    uint64_t retval{};
+    memcpy(&retval, m_data.data() + m_positions.at("error_code_payload"), sizeof(retval));
+    return vrtgen::swap::from_be(retval);
+}
+
+auto {{ packet_name }}::error_code_payload(const uint64_t value) -> void
+{
+    auto swapped{ vrtgen::swap::to_be(value) };
+    memcpy(m_data.data() + m_positions.at("error_code_payload"), &swapped, sizeof(swapped));
+}
+
+{% endif %}
 {% if packet.cif0.enabled %}
 {{ common.const_ref_getter(packet_name, packet.cif0, type_helper) | trim }}
 

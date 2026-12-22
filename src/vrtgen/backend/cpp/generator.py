@@ -60,6 +60,38 @@ class CppPacket:
         self.namespace = ''
         self.config = packet
         self.supports_multiple_information_codes = False
+        self._enable_difi13_leading_cifs()
+
+    def _enable_difi13_leading_cifs(self):
+        """
+        Enable the CIF indicator words for the DIFI 1.3 Extension Command classes, for this backend
+        only.
+
+        0x0007 / 0x0008 / 0x0009 carry CIF 0 (and CIF 1) as real indicator words ahead of their
+        payload -- Table 4-24 for the Query, 4-26 for the Response, 4-29 for the Status Report -- so
+        the packet is 13 words, not the 11 you get from the prologue plus CAM and the two IDs. The
+        payload models declare them via a `leading_words` property.
+
+        This deliberately does NOT live in ExtensionControlPacket.__post_init__: vrtgen-vhdl has no
+        parser of its own and imports this same model, and its backend already emits the CIF words
+        from `leading_words` (FSM states CIF00 / CIF10). Enabling the packet-level CIFs in the shared
+        model gave it a second, duplicate pair (states CIF_0 / CIF_1) -- 15 words instead of 13, and
+        it tripped a missing-comma bug in that previously-unreached template path, so synthesis died
+        with "syntax error near 'CIF_1'". Confining it to the C++ wrapper keeps the two backends
+        independent.
+        """
+        for payload in (getattr(self.config, name, None) for name in
+                        ('sink_capabilities_query', 'sink_capabilities', 'sink_status_report')):
+            if payload is None or not getattr(payload, 'enabled', False):
+                continue
+            names = {f.name for f in getattr(payload, 'leading_words', [])}
+            if 'cif0' in names and getattr(self.config, 'cif_0', None) is not None:
+                self.config.cif_0.enabled = True
+                self.config.cif_0.required = True
+            if 'cif1' in names and getattr(self.config, 'cif_1', None) is not None:
+                self.config.cif_1.enabled = True
+                self.config.cif_1.required = True
+            return
 
     @property
     def is_data(self):
@@ -86,6 +118,88 @@ class CppPacket:
             return self.config.is_ack
         except:
             return False
+
+    @property
+    def is_sink_cap_response(self):
+        # DIFI 1.3 Sink Capabilities Response Acknowledge (0x8, !SinkCapabilities). Per Table 4-26 it
+        # is an ACKNOWLEDGE packet (header Acknowledge bit = 1). It is modeled as !ExtensionControl
+        # (to keep its capability payload), which otherwise defaults the header Acknowledge bit to 0;
+        # this flag lets the templates force acknowledge_packet=1 so the C++ classes stay wire-
+        # compatible with the FPGA sink (whose assembler emits the 0x8 with the Acknowledge bit set).
+        try:
+            sc = self.config.sink_capabilities
+            return bool(sc and sc.enabled)
+        except:
+            return False
+
+    @property
+    def is_sink_cap_query(self):
+        # DIFI 1.3 Sink Capabilities Query Control (0x7, !SinkCapabilitiesQuery). Its CIF words are a
+        # REQUEST -- the bits name the capabilities the Source wants returned in the 0x8 -- and the
+        # 0x7 carries no corresponding value words, so the bits cannot come from field setters the
+        # way they do on a packet that actually carries those fields.
+        try:
+            scq = self.config.sink_capabilities_query
+            return bool(scq and scq.enabled)
+        except:
+            return False
+
+    @property
+    def is_sink_status_report(self):
+        # DIFI 1.3 Status Report Control (0x9, !SinkStatusReport). Carries a Status Code Payload
+        # after CIF 1: the 64-bit Table 4-30 Error Code Payload (Word 1 packet errors in the high
+        # half, Word 2 sink errors/warnings in the low half). Without it the class stops at CIF 1
+        # and packs 13 words instead of the 15 the spec requires.
+        try:
+            ssr = self.config.sink_status_report
+            return bool(ssr and ssr.enabled)
+        except:
+            return False
+
+    @property
+    def difi13_short_fields(self):
+        """
+        Short-form payload words for the dual-form DIFI 1.3 classes (0x0007 / 0x0008).
+
+        Both classes have two wire layouts selected by CIF 0 bit 31: long form carries CIF 1 (and,
+        for 0x0008, the capability table), short form drops CIF 1 and carries these words instead.
+        Empty for 0x0009, which has only one form.
+        """
+        for name in ('sink_capabilities_query', 'sink_capabilities'):
+            payload = getattr(self.config, name, None)
+            if payload is not None and getattr(payload, 'enabled', False):
+                return list(getattr(payload, 'short_fields', []))
+        return []
+
+    @property
+    def is_difi13_dual_form(self):
+        return bool(self.difi13_short_fields)
+
+    @property
+    def _difi13_capability_payload(self):
+        payload = getattr(self.config, 'sink_capabilities', None)
+        if payload is not None and getattr(payload, 'enabled', False):
+            return payload
+        return None
+
+    @property
+    def difi13_capability_lists(self):
+        """
+        DIFI 1.3 0x0008 long-form capability lists (Table 4-26), in wire order. Only the full
+        Response payload has them -- the Query and Status Report return an empty list.
+        """
+        payload = self._difi13_capability_payload
+        return list(payload.counted_lists) if payload is not None else []
+
+    @property
+    def difi13_capability_scalars(self):
+        """Trailing fixed link-parameter words that follow the capability lists (Table 4-26)."""
+        payload = self._difi13_capability_payload
+        return list(payload.scalar_fields) if payload is not None else []
+
+    @property
+    def is_difi13_capability_response(self):
+        return bool(self.difi13_capability_lists)
 
     @property
     def requires_cif_functions(self):

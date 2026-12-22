@@ -178,6 +178,7 @@ if (VRTGEN_BUILD_TESTS)
         tests/codegen/cpp/test_trailer.cpp
         tests/codegen/cpp/test_context.cpp
         tests/codegen/cpp/test_command.cpp
+        tests/codegen/cpp/test_difi13_caps.cpp
     )
 
     add_subdirectory(tests/codegen/cpp)
@@ -191,6 +192,7 @@ if (VRTGEN_BUILD_TESTS)
     add_codegen_file(test_codegen tests/codegen/yamls/trailer.yaml "${trailer_gen_list}")
     add_codegen_file(test_codegen tests/codegen/yamls/context.yaml "${context_gen_list}")
     add_codegen_file(test_codegen tests/codegen/yamls/command.yaml "${command_gen_list}")
+    add_codegen_file(test_codegen tests/codegen/yamls/difi13_caps.yaml "${difi13_caps_gen_list}")
 
     target_link_libraries(test_codegen vrtgen)
     target_link_libraries(test_codegen Catch2)

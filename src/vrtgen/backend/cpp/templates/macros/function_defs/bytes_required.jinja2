@@ -105,6 +105,17 @@ auto {{ packet.name }}::min_bytes() const -> std::size_t
 {% if packet.cif7.enabled  %}
     bytes += m_{{ packet.cif7.name }}.size();
 {% endif %}
+{% if packet.is_sink_status_report %}
+    bytes += sizeof(uint64_t); // error_code_payload (Table 4-30 Status Code Payload, 2 words)
+{% endif %}
+{% if packet.is_difi13_capability_response %}
+{%   for l in packet.difi13_capability_lists %}
+    bytes += sizeof(uint32_t); // {{ l.name }} count/flag word (empty list)
+{%   endfor %}
+{%   for f in packet.difi13_capability_scalars %}
+    bytes += {{ (f.bits + 31) // 32 }} * sizeof(uint32_t); // {{ f.name }}
+{%   endfor %}
+{% endif %}
 {% if packet.is_data and packet.trailer.enabled %}
     bytes += m_{{ packet.trailer.name }}.size();
 {% endif %}
