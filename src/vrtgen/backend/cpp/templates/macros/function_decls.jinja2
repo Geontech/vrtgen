@@ -238,6 +238,82 @@ auto reset_{{ field.name }}() -> void;
 {% endmacro %}
 
 {%- macro cif(packet, type_helper) %}
+{% if packet.is_difi13_capability_response %}
+    /**
+     * @brief Recompute the offsets of the variable-length Table 4-26 capability sections.
+     * @details Each list's length depends on its own count/flag word, so offsets can only be found
+     *          by walking. Called by both constructors and whenever the form changes.
+     */
+    auto update_capability_layout() -> void;
+
+{%   for l in packet.difi13_capability_lists %}
+    /**
+     * @brief {{ l.name }} -- DIFI 1.3 Table 4-26 capability list (long form only).
+     */
+    auto {{ l.name }}() const -> std::vector<uint{{ l.entry_bits }}_t>;
+{%     if l.paired_name %}
+    /**
+     * @brief {{ l.paired_name }} -- second array governed by the {{ l.name }} count.
+     */
+    auto {{ l.paired_name }}() const -> std::vector<uint{{ l.paired_entry_bits }}_t>;
+{%     endif %}
+{%     if l.has_range %}
+    /**
+     * @brief Is {{ l.name }} carried in discrete form (flag-word bit 15 = 1) rather than range form?
+     */
+    auto {{ l.name }}_is_discrete() const -> bool;
+{%     endif %}
+
+{%   endfor %}
+{%   for f in packet.difi13_capability_scalars %}
+    /**
+     * @brief {{ f.name }} -- DIFI 1.3 Table 4-26 trailing link parameter ({{ f.bits }}-bit).
+     */
+{%     if f.bits == 96 %}
+    auto {{ f.name }}() const -> std::array<uint32_t, 3>;
+{%     else %}
+    auto {{ f.name }}() const -> uint{{ f.bits }}_t;
+{%     endif %}
+{%   endfor %}
+
+{% endif %}
+{% if packet.is_difi13_dual_form %}
+    /**
+     * @brief Is this packet in the DIFI 1.3 short form? (CIF 0 bit 31)
+     */
+    auto short_form() const -> bool;
+
+    /**
+     * @brief Select the DIFI 1.3 long (false) or short (true) form.
+     * @details Long form carries CIF 1 after CIF 0; short form drops CIF 1 and carries the
+     *          short-form payload words instead, so the packet length changes. Positions are
+     *          recomputed and the packet size field updated.
+     */
+    auto short_form(const bool value) -> void;
+
+{%   for f in packet.difi13_short_fields %}
+    /**
+     * @brief {{ f.name }} -- DIFI 1.3 short-form payload word. Only present in the short form.
+     */
+    auto {{ f.name }}() const -> uint{{ f.bits }}_t;
+    auto {{ f.name }}(const uint{{ f.bits }}_t value) -> void;
+
+{%   endfor %}
+{% endif %}
+{% if packet.is_sink_status_report %}
+    /**
+     * @brief Return the 64-bit DIFI 1.3 Table 4-30 Error Code Payload
+     * @return Word 1 (packet errors) in bits 63:32, Word 2 (sink errors / warnings) in bits 31:0
+     */
+    auto error_code_payload() const -> uint64_t;
+
+    /**
+     * @brief Set the 64-bit DIFI 1.3 Table 4-30 Error Code Payload
+     * @param value Word 1 in bits 63:32, Word 2 in bits 31:0. Zero means "all clear".
+     */
+    auto error_code_payload(const uint64_t value) -> void;
+
+{% endif %}
 {% if packet.cif0.enabled %}
 {{ const_ref_getter(packet.cif0, type_helper) | trim }}
 

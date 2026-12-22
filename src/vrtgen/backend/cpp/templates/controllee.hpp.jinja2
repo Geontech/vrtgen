@@ -25,8 +25,8 @@ virtual void send_{{ packet.name | to_snake }}({{ packet.name }}& value)
 }
 {% endmacro %}
 
-{%- macro handle_packet_callback(packet) %}
-{% if packet.cam.req_v.enabled %}
+{%- macro handle_packet_callback(packet, ack_names=[]) %}
+{% if packet.cam.req_v.enabled and (packet.name ~ 'Ack') in ack_names %}
 auto validate_{{ packet.name | to_snake }}({{ packet.name }}& packet) -> {{ packet.name }}AckVX override
 {
     auto ack = {{ packet.name }}AckVX{};
@@ -36,7 +36,7 @@ auto validate_{{ packet.name | to_snake }}({{ packet.name }}& packet) -> {{ pack
 }
 
 {% endif %}
-{% if packet.cam.req_x.enabled %}
+{% if packet.cam.req_x.enabled and (packet.name ~ 'Ack') in ack_names %}
 {%   if packet.cam.req_s.enabled %}
 auto execute_{{ packet.name | to_snake }}({{ packet.name }}& packet) -> std::tuple<{{ packet.name }}AckVX, {{ packet.name }}AckS> override
 {
@@ -58,7 +58,7 @@ auto execute_{{ packet.name | to_snake }}({{ packet.name }}& packet) -> {{ packe
 
 {%   endif %}
 {% endif %}
-{% if packet.cam.req_s.enabled and not packet.cam.req_x.enabled %}
+{% if packet.cam.req_s.enabled and not packet.cam.req_x.enabled and (packet.name ~ 'Ack') in ack_names %}
 auto execute_{{ packet.name | to_snake }}({{ packet.name }}& packet) -> {{ packet.name}}AckS override
 {
     auto ack = {{ packet.name }}AckS{};
@@ -124,8 +124,10 @@ public:
      */
     ~{{ class_name }}() override = default;
 
+{% set ack_names = [] %}
+{% for p in packets if p.is_ack %}{% do ack_names.append(p.name) %}{% endfor %}
 {% for packet in packets if packet.is_control %}
-    {{ handle_packet_callback(packet) | indent(4) | trim }}
+    {{ handle_packet_callback(packet, ack_names) | indent(4) | trim }}
 
 {% endfor %}
 }; // end class {{ class_name }}

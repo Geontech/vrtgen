@@ -30,6 +30,11 @@ auto {{ packet.name }}::match(std::span<const uint8_t> data) -> std::optional<st
 {%   if field.name == 'packet_count' or field.name == 'packet_size' %}
 {%     continue %}
 {%   endif %}
+/*#  DIFI 1.3: the 0x8 is an ACKNOWLEDGE packet (ack bit = 1) but modeled as !ExtensionControl
+     (ack bit defaults 0); skip the default check here and require ack bit = 1 after the loop. #*/
+{%   if field.name == 'acknowledge_packet' and packet.is_sink_cap_response %}
+{%     continue %}
+{%   endif %}
 {%   if field.name == 'tsi' and field.value.value == 0b111 %}
 {%     continue %}
 {%   endif %}
@@ -52,6 +57,15 @@ auto {{ packet.name }}::match(std::span<const uint8_t> data) -> std::optional<st
         return { msg.str() };
     }
 {% endfor %}
+{% if packet.is_sink_cap_response %}
+    if (header.acknowledge_packet() != true) {
+        std::ostringstream msg;
+        msg << "Failed to match header field acknowledge_packet."
+            << " Expected " << std::to_string(true)
+            << " but got " << std::to_string(header.acknowledge_packet());
+        return { msg.str() };
+    }
+{% endif %}
 {% if packet.stream_id.enabled and (packet.class_id.enabled or packet.cam.enabled) %}
     curr_pos += sizeof({{ type_helper.value_type(packet.stream_id) }}); // {{ packet.stream_id.name }}
 {% endif %}

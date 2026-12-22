@@ -136,3 +136,10 @@ list(APPEND command_gen_list
 )
 list(TRANSFORM command_gen_list PREPEND "${CMAKE_CURRENT_BINARY_DIR}/")
 set(command_gen_list "${command_gen_list}" PARENT_SCOPE)
+
+list(APPEND difi13_caps_gen_list
+    "difi13_caps/sink_capabilities_query_control"
+    "difi13_caps/sink_capabilities_response_ack"
+)
+list(TRANSFORM difi13_caps_gen_list PREPEND "${CMAKE_CURRENT_BINARY_DIR}/")
+set(difi13_caps_gen_list "${difi13_caps_gen_list}" PARENT_SCOPE)
