@@ -1,0 +1,43 @@
+# DIFI 1.3 (ISTO 4900) Link Establishment command classes, reduced to what the dual-form /
+# capability-table code generation needs. Mirrors the 0x7 and 0x8 definitions in the difi1dot3
+# IP's difi_packets.yaml.
+#
+# Both classes have TWO wire layouts selected by CIF 0 bit 31 (Table 4-19): the long form carries
+# CIF 1 and, for 0x8, the Table 4-26 capability table; the short form drops CIF 1 and carries the
+# Sink Time Calibration words instead. test_difi13_caps.cpp exercises switching between them.
+
+# Class 0x7 - Sink Capabilities Query Control (Source -> Sink). Dual-form, but with no capability
+# table, so it is the control case for the shared form-switch logic.
+SinkCapabilitiesQueryControl: !ExtensionControl
+  stream_id: !StreamID
+  class_id: !ClassID
+    oui: 6A-62-1E
+    packet_code: 7
+  timestamp: !Timestamp
+    integer: any
+    fractional: any
+  cam: !ControlAcknowledgeMode
+    action_mode: execute
+    timing_control: ignore
+    req_v: true
+  controllee_id: word
+  controller_id: word
+  sink_capabilities_query: !SinkCapabilitiesQuery
+
+# Class 0x8 - Sink Capabilities Response (Sink -> Source). The long form carries the variable-length
+# Table 4-26 capability lists plus the trailing fixed link parameters.
+SinkCapabilitiesResponseAck: !ExtensionControl
+  stream_id: !StreamID
+  class_id: !ClassID
+    oui: 6A-62-1E
+    packet_code: 8
+  timestamp: !Timestamp
+    integer: any
+    fractional: any
+  cam: !ControlAcknowledgeMode
+    action_mode: execute
+    timing_control: ignore
+    req_v: true
+  controllee_id: word
+  controller_id: word
+  sink_capabilities: !SinkCapabilities

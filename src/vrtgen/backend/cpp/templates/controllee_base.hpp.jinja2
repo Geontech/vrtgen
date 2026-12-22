@@ -142,6 +142,8 @@ if ({{ packet.name }}::helper::match(m_message.data(), recv_length)) {
 {% endmacro %}
 
 {%- macro define_controllee_base(class_name) %}
+{%- set ack_names = [] %}
+{%- for p in packets if p.is_ack %}{% do ack_names.append(p.name) %}{% endfor %}
 #pragma once
 
 #include <array>
@@ -331,17 +333,17 @@ public:
     }
 
 {%   endif %}
-{%   if packet.cam.req_v.enabled %}
+{%   if packet.cam.req_v.enabled and (packet.name ~ 'Ack') in ack_names %}
     virtual auto validate_{{ packet.name | to_snake }}({{ packet.name }}& packet) -> {{ packet.name }}AckVX = 0;
 {%   endif %}
-{%   if packet.cam.req_x.enabled %}
+{%   if packet.cam.req_x.enabled and (packet.name ~ 'Ack') in ack_names %}
 {%     if packet.cam.req_s.enabled %}
     virtual auto execute_{{ packet.name | to_snake }}({{ packet.name }}& packet) -> std::tuple<{{ packet.name }}AckVX, {{ packet.name }}AckS> = 0;
 {%     else %}
     virtual auto execute_{{ packet.name | to_snake }}({{ packet.name }}& packet) -> {{ packet.name }}AckVX = 0;
 {%     endif %}
 {%   endif %}
-{%   if packet.cam.req_s.enabled and not packet.cam.req_x.enabled %}
+{%   if packet.cam.req_s.enabled and not packet.cam.req_x.enabled and (packet.name ~ 'Ack') in ack_names %}
     virtual auto execute_{{ packet.name | to_snake }}({{ packet.name }}& packet) -> {{ packet.name }}AckS = 0;
 {%   endif %}
 {% if loop.last %}
@@ -403,7 +405,7 @@ private:
             if (auto err = {{ packet.name }}::match(message); !err.has_value()) {
                 auto packet = {{ packet.name }}{ message };
 {%   endif %}
-{%   if packet.cam.req_v.enabled %}
+{%   if packet.cam.req_v.enabled and (packet.name ~ 'Ack') in ack_names %}
                 if (packet.cam().req_v()) {
                     auto ack_v = this->validate_{{ packet.name | to_snake }}(packet);
                     ack_v.ack_v(true);
@@ -427,7 +429,7 @@ private:
 {%     endif %}
                 }
 {%   endif %}
-{%   if packet.cam.req_x.enabled %}
+{%   if packet.cam.req_x.enabled and (packet.name ~ 'Ack') in ack_names %}
                 if (packet.cam().req_x()) {
 {%     if packet.cam.req_s.enabled %}
                     auto [ack_x, ack_s] = this->execute_{{ packet.name | to_snake }}(packet);
@@ -477,7 +479,7 @@ private:
 {%     endif %}
                 }
 {%   endif %}
-{%   if packet.cam.req_s.enabled and not packet.cam.req_x.enabled %}
+{%   if packet.cam.req_s.enabled and not packet.cam.req_x.enabled and (packet.name ~ 'Ack') in ack_names %}
                 if (packet.cam().req_s()) {
                     auto ack_s = this->execute_{{ packet.name | to_snake }}(packet);
                     ack_s.stream_id(packet.stream_id());
