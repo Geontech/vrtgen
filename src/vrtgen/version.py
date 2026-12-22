@@ -18,4 +18,4 @@
 """
 Version information for vrtgen.
 """
-__version__ = '0.7.16'
+__version__ = '0.8.0'
